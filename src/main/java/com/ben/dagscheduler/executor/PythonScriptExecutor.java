@@ -12,6 +12,8 @@ import java.util.HashMap;
 import java.util.concurrent.TimeUnit;
 
 import org.springframework.stereotype.Component;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,6 +21,7 @@ import com.ben.dagscheduler.spi.NodeExecutor;
 import com.ben.dagscheduler.spi.NodeExecutionContext;
 import com.ben.dagscheduler.spi.NodeExecutionResult;
 import com.ben.dagscheduler.annotation.NodeComponent;
+import com.ben.dagscheduler.config.DagExecutorProperties;
 
 /**
  * Python 脚本执行器
@@ -35,14 +38,40 @@ public class PythonScriptExecutor implements NodeExecutor {
     private static final Logger logger = LoggerFactory.getLogger(PythonScriptExecutor.class);
     
     /**
+     * 配置属性
+     */
+    private final DagExecutorProperties properties;
+    
+    /**
      * Python 命令路径
      */
-    private String pythonCommand = "python3";
+    @Value("${dag.executor.python.command:python3}")
+    private String pythonCommand;
     
     /**
      * 脚本超时时间（毫秒）
      */
-    private long scriptTimeoutMs = 60000;
+    @Value("${dag.executor.python.timeout:60000}")
+    private long scriptTimeoutMs;
+    
+    /**
+     * 默认构造器
+     */
+    public PythonScriptExecutor() {
+        this.properties = null;
+    }
+    
+    /**
+     * 带配置的构造器
+     * 
+     * @param properties 配置属性
+     */
+    @Autowired
+    public PythonScriptExecutor(DagExecutorProperties properties) {
+        this.properties = properties;
+        this.pythonCommand = properties.getPython().getCommand();
+        this.scriptTimeoutMs = properties.getPython().getTimeout();
+    }
     
     @Override
     public String getType() {
@@ -185,6 +214,20 @@ public class PythonScriptExecutor implements NodeExecutor {
      */
     public void setScriptTimeoutMs(long scriptTimeoutMs) {
         this.scriptTimeoutMs = scriptTimeoutMs;
+    }
+    
+    /**
+     * 获取 Python 命令
+     */
+    public String getPythonCommand() {
+        return pythonCommand;
+    }
+    
+    /**
+     * 获取脚本超时时间
+     */
+    public long getScriptTimeoutMs() {
+        return scriptTimeoutMs;
     }
     
     @Override
