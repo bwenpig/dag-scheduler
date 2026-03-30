@@ -2,7 +2,66 @@
 
 ## 概述
 
-DAG Scheduler 使用 SPI（Service Provider Interface）模式实现可扩展的节点执行器架构。通过 SPI，用户可以轻松添加自定义执行器而无需修改核心调度逻辑。
+DAG Scheduler 是一个 **SPI（Service Provider Interface）框架**，提供可扩展的节点执行器注册与管理能力。
+
+### 模块边界
+
+**重要：** dag-scheduler 不是完整的 DAG 引擎，它只提供执行器 SPI 层。
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                    ai-workflow (业务层)                      │
+│  ┌──────────────────────────────────────────────────────┐   │
+│  │  • DAG 图解析与验证                                    │   │
+│  │  • 拓扑排序与依赖管理                                  │   │
+│  │  • 任务调度与并行执行                                  │   │
+│  │  • 业务工作流实现                                      │   │
+│  │  • 状态追踪与错误恢复                                  │   │
+│  └──────────────────────────────────────────────────────┘   │
+│                          ↓ 使用                              │
+│  ┌──────────────────────────────────────────────────────┐   │
+│  │           dag-scheduler (SPI 框架层)                   │   │
+│  │  ┌────────────────────────────────────────────────┐   │   │
+│  │  │  NodeExecutor 接口                              │   │   │
+│  │  │  - getType() / getName() / getDescription()    │   │   │
+│  │  │  - execute(context)                            │   │   │
+│  │  │  - init() / destroy() / isAvailable()          │   │   │
+│  │  └────────────────────────────────────────────────┘   │   │
+│  │  ┌────────────────────────────────────────────────┐   │   │
+│  │  │  ExecutorRegistry 注册中心                      │   │   │
+│  │  │  - register() / unregister()                   │   │   │
+│  │  │  - getExecutor() / getRegisteredTypes()        │   │   │
+│  │  └────────────────────────────────────────────────┘   │   │
+│  │  ┌────────────────────────────────────────────────┐   │   │
+│  │  │  @NodeComponent 自动发现                        │   │   │
+│  │  │  - Spring 启动时扫描注册                        │   │   │
+│  │  │  - 支持多类型注册                               │   │   │
+│  │  └────────────────────────────────────────────────┘   │   │
+│  │  ┌────────────────────────────────────────────────┐   │   │
+│  │  │  REST API 管理接口                              │   │   │
+│  │  │  - GET /api/executors                          │   │   │
+│  │  │  - POST /api/executors/{type}/disable          │   │   │
+│  │  │  - DELETE /api/executors/{type}                │   │   │
+│  │  └────────────────────────────────────────────────┘   │   │
+│  └──────────────────────────────────────────────────────┘   │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### 职责划分
+
+| 功能 | dag-scheduler (SPI 层) | ai-workflow (业务层) |
+|------|------------------------|----------------------|
+| NodeExecutor 接口 | ✅ 提供 | ❌ 使用 |
+| 执行器注册中心 | ✅ 提供 | ❌ 使用 |
+| 自动发现机制 | ✅ 提供 | ❌ 使用 |
+| REST API 管理 | ✅ 提供 | ❌ 使用 |
+| DAG 图解析 | ❌ 不提供 | ✅ 实现 |
+| 拓扑排序 | ❌ 不提供 | ✅ 实现 |
+| 任务调度 | ❌ 不提供 | ✅ 实现 |
+| 依赖管理 | ❌ 不提供 | ✅ 实现 |
+| 业务工作流 | ❌ 不提供 | ✅ 实现 |
+
+---
 
 ## 核心组件
 
@@ -51,25 +110,42 @@ public interface NodeExecutor {
 
 #### @NodeComponent
 ```java
-@NodeComponent(value = "python_script", name = "Python Script Executor")
+@NodeComponent(
+    value = "python_script",           // 单类型（向后兼容）
+    types = {"py", "python"},          // 多类型（新特性）
+    name = "Python Script Executor",
+    description = "执行 Python 脚本",
+    enabled = true
+)
 public class PythonScriptExecutor implements NodeExecutor { ... }
 ```
 
 **用途：** 标记自动发现的执行器组件
 
 **属性：**
-- `value` - 执行器类型标识（必需）
+- `value` - 执行器类型标识（单类型，向后兼容）
+- `types` - 执行器类型标识数组（支持多类型注册）
 - `name` - 执行器名称
 - `description` - 执行器描述
 - `enabled` - 是否启用（默认 true）
 
+**多类型注册：** 一个执行器可以注册到多个类型键下，适用于：
+- 同一实现支持多种节点类型
+- 类型别名场景
+- 逐步迁移类型标识
+
 #### @RemoteExecutor
 ```java
-@RemoteExecutor(url = "http://remote-service/api", timeout = 30000, retries = 3)
+@RemoteExecutor(
+    url = "http://remote-service/api", 
+    timeout = 30000, 
+    retries = 3,
+    authToken = "secret-token"
+)
 public class RemoteExecutorImpl implements NodeExecutor { ... }
 ```
 
-**用途：** 标记远程执行器
+**用途：** 标记远程执行器（已废弃，推荐使用配置类）
 
 **属性：**
 - `url` - 远程服务 URL
@@ -77,21 +153,65 @@ public class RemoteExecutorImpl implements NodeExecutor { ... }
 - `retries` - 重试次数
 - `authToken` - 认证令牌
 
-### 3. 注册中心 (`com.ben.dagscheduler.registry`)
+### 3. 配置层 (`com.ben.dagscheduler.config`)
+
+#### DagExecutorProperties
+```java
+@Component
+@ConfigurationProperties(prefix = "dag.executor")
+public class DagExecutorProperties {
+    private PythonProperties python = new PythonProperties();
+    private RemoteProperties remote = new RemoteProperties();
+    
+    // Python 配置
+    public static class PythonProperties {
+        private String command = "python3";
+        private long timeout = 60000;
+    }
+    
+    // 远程执行器配置
+    public static class RemoteProperties {
+        private long timeout = 30000;
+        private int maxRetries = 3;
+        private String apiKey;
+        private int connectionPoolSize = 10;
+    }
+}
+```
+
+**用途：** 集中管理所有执行器配置项
+
+**配置项：**
+```yaml
+dag:
+  executor:
+    python:
+      command: python3
+      timeout: 60000
+    remote:
+      timeout: 30000
+      max-retries: 3
+      api-key: ${REMOTE_API_KEY:}
+      connection-pool-size: 10
+```
+
+### 4. 注册中心 (`com.ben.dagscheduler.registry`)
 
 #### ExecutorRegistry
 执行器注册中心，提供：
 - 注册/注销执行器
 - 查询执行器
 - 线程安全实现
+- 支持一个执行器注册到多个类型键
 
 #### ExecutorAutoDiscovery
 自动发现机制：
 - Spring 启动时扫描 `@NodeComponent` 注解
 - 自动注册执行器
+- 支持多类型注册
 - 处理初始化异常
 
-### 4. 服务层 (`com.ben.dagscheduler.service`)
+### 5. 服务层 (`com.ben.dagscheduler.service`)
 
 #### ExecutorRegistrationService
 运行时管理服务：
@@ -99,7 +219,7 @@ public class RemoteExecutorImpl implements NodeExecutor { ... }
 - 启用/禁用执行器
 - 执行节点任务
 
-### 5. REST API (`com.ben.dagscheduler.controller`)
+### 6. REST API (`com.ben.dagscheduler.controller`)
 
 #### ExecutorController
 管理接口：
@@ -110,14 +230,18 @@ public class RemoteExecutorImpl implements NodeExecutor { ... }
 - `DELETE /api/executors/{type}` - 注销执行器
 - `GET /api/executors/types` - 获取类型列表
 
-### 6. 代理层 (`com.ben.dagscheduler.proxy`)
+### 7. 代理层 (`com.ben.dagscheduler.proxy`)
 
 #### RemoteExecutorProxy
 远程执行器代理：
-- 处理远程调用
-- 自动重试
-- 超时控制
-- 错误处理
+- HTTP 客户端调用（Java 11+ HttpClient）
+- 超时控制（可配置）
+- 自动重试（指数退避）
+- API Key 认证（Bearer + X-API-Key）
+- 连接池支持
+- 错误处理（超时/网络/HTTP 错误）
+
+---
 
 ## 扩展指南
 
@@ -131,7 +255,11 @@ public class RemoteExecutorImpl implements NodeExecutor { ... }
 **示例：**
 ```java
 @Component
-@NodeComponent(value = "my_executor", name = "My Custom Executor")
+@NodeComponent(
+    value = "my_executor", 
+    name = "My Custom Executor",
+    description = "我的自定义执行器"
+)
 public class MyExecutor implements NodeExecutor {
     
     @Override
@@ -201,11 +329,15 @@ if (context.hasTimeout()) {
 }
 ```
 
+---
+
 ## 线程安全
 
 - `ExecutorRegistry` 使用 `ConcurrentHashMap` 保证线程安全
 - `NodeExecutionContext` 的共享数据使用 `ConcurrentHashMap`
 - 执行器实现应保证线程安全或使用 `@Scope("prototype")`
+
+---
 
 ## 生命周期
 
@@ -223,6 +355,8 @@ if (context.hasTimeout()) {
    - 调用 `destroy()` 方法
    - 清理资源
 
+---
+
 ## 最佳实践
 
 1. **保持执行器无状态** - 避免在执行器中保存状态
@@ -230,7 +364,11 @@ if (context.hasTimeout()) {
 3. **资源管理** - 在 `init()` 中获取资源，在 `destroy()` 中释放
 4. **错误处理** - 捕获并记录所有异常，返回详细的错误信息
 5. **日志记录** - 使用 SLF4J 记录关键执行步骤
-6. **测试覆盖** - 为目标执行器编写单元测试
+6. **测试覆盖** - 为目标执行器编写单元测试，覆盖率>80%
+7. **配置外部化** - 使用 `DagExecutorProperties` 管理配置项
+8. **文档完善** - 编写 JavaDoc 和使用示例
+
+---
 
 ## 测试
 
@@ -245,25 +383,49 @@ mvn jacoco:report
 open target/site/jacoco/index.html
 ```
 
+---
+
 ## 配置
 
-在 `application.properties` 中配置：
-```properties
-# Python 执行器配置
-dag.executor.python.command=python3
-dag.executor.python.timeout=60000
-
-# 远程执行器配置
-dag.executor.remote.timeout=30000
-dag.executor.remote.retries=3
+在 `application.yml` 中配置：
+```yaml
+dag:
+  executor:
+    python:
+      command: python3
+      timeout: 60000
+    remote:
+      timeout: 30000
+      max-retries: 3
+      api-key: ${REMOTE_API_KEY:}
+      connection-pool-size: 10
 ```
+
+---
 
 ## 版本历史
 
 - **0.1.0** - 初始版本
   - 核心 SPI 接口
-  - 自动发现机制
+  - 自动发现机制（支持多类型）
   - 运行时管理
   - REST API
-  - 远程代理
+  - 远程代理（超时/重试/认证/连接池）
+  - 配置外部化
   - 示例执行器
+
+---
+
+## 模块依赖关系
+
+```
+ai-workflow (业务模块)
+    ↓ 依赖
+dag-scheduler (SPI 框架)
+    ↓ 依赖
+Spring Boot 3.2.3
+    ↓ 依赖
+Java 17
+```
+
+**注意：** dag-scheduler 不依赖 ai-workflow，保持 SPI 层的独立性和可复用性。
