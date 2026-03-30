@@ -53,24 +53,36 @@ public class ExecutorRegistry {
      * @throws IllegalArgumentException 如果类型已存在
      */
     public void register(NodeExecutor executor) {
+        register(executor, executor.getType());
+    }
+    
+    /**
+     * 注册执行器（使用自定义类型键）
+     * 
+     * 支持一个执行器实例注册到多个类型键下
+     * 
+     * @param executor 执行器实例
+     * @param typeKey 类型键
+     * @throws IllegalArgumentException 如果类型已存在或参数无效
+     */
+    public void register(NodeExecutor executor, String typeKey) {
         if (executor == null) {
             throw new IllegalArgumentException("Executor cannot be null");
         }
         
-        String type = executor.getType();
-        if (type == null || type.isEmpty()) {
-            throw new IllegalArgumentException("Executor type cannot be null or empty");
+        if (typeKey == null || typeKey.isEmpty()) {
+            throw new IllegalArgumentException("Executor type key cannot be null or empty");
         }
         
-        NodeExecutor existing = executors.putIfAbsent(type, executor);
+        NodeExecutor existing = executors.putIfAbsent(typeKey, executor);
         if (existing != null) {
             logger.warn("Executor type '{}' already registered, skipping: {}", 
-                       type, executor.getClass().getName());
+                       typeKey, executor.getClass().getName());
             return;
         }
         
-        executorInfos.put(type, new ExecutorInfo(
-            type,
+        executorInfos.put(typeKey, new ExecutorInfo(
+            typeKey,
             executor.getName(),
             executor.getDescription(),
             executor.getClass().getName(),
@@ -78,7 +90,7 @@ public class ExecutorRegistry {
         ));
         
         logger.info("Registered executor: {} (type: {})", 
-                   executor.getClass().getSimpleName(), type);
+                   executor.getClass().getSimpleName(), typeKey);
     }
     
     /**
