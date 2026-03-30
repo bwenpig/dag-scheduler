@@ -17,6 +17,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import com.ben.dagscheduler.spi.NodeExecutor;
 import com.ben.dagscheduler.spi.NodeExecutionContext;
 import com.ben.dagscheduler.spi.NodeExecutionResult;
@@ -42,33 +44,25 @@ public class RemoteExecutorProxy implements NodeExecutor {
     private final DagExecutorProperties properties;
     
     /**
+     * 远程配置（统一使用配置类）
+     */
+    private DagExecutorProperties.RemoteProperties remoteConfig;
+    
+    /**
      * HTTP 客户端（线程安全）
      */
     private final HttpClient httpClient;
     
     /**
+     * ObjectMapper 用于 JSON 序列化
+     */
+    @Autowired
+    private ObjectMapper objectMapper;
+    
+    /**
      * 远程服务 URL
      */
-    @Value("${dag.executor.remote.url:}")
     private String remoteUrl;
-    
-    /**
-     * 超时时间（毫秒）
-     */
-    @Value("${dag.executor.remote.timeout:30000}")
-    private long timeoutMs;
-    
-    /**
-     * 重试次数
-     */
-    @Value("${dag.executor.remote.max-retries:3}")
-    private int maxRetries;
-    
-    /**
-     * API Key 认证
-     */
-    @Value("${dag.executor.remote.api-key:}")
-    private String apiKey;
     
     /**
      * 执行器类型
@@ -80,6 +74,7 @@ public class RemoteExecutorProxy implements NodeExecutor {
      */
     public RemoteExecutorProxy() {
         this.properties = null;
+        this.remoteConfig = new DagExecutorProperties.RemoteProperties();
         this.httpClient = HttpClient.newHttpClient();
     }
     
@@ -91,11 +86,8 @@ public class RemoteExecutorProxy implements NodeExecutor {
     @Autowired
     public RemoteExecutorProxy(DagExecutorProperties properties) {
         this.properties = properties;
-        
-        // 先从配置初始化字段，再创建 HTTP 客户端
-        this.timeoutMs = properties.getRemote().getTimeout();
-        this.maxRetries = properties.getRemote().getMaxRetries();
-        this.apiKey = properties.getRemote().getApiKey();
+        this.remoteConfig = properties.getRemote();
+        this.remoteUrl = properties.getRemote().getUrl();
         
         this.httpClient = createHttpClient(properties.getRemote().getConnectionPoolSize());
     }
@@ -108,6 +100,7 @@ public class RemoteExecutorProxy implements NodeExecutor {
      */
     public RemoteExecutorProxy(String remoteUrl, String executorType) {
         this.properties = null;
+        this.remoteConfig = null;
         this.httpClient = HttpClient.newHttpClient();
         this.remoteUrl = remoteUrl;
         this.executorType = executorType;
@@ -121,9 +114,12 @@ public class RemoteExecutorProxy implements NodeExecutor {
      */
     private HttpClient createHttpClient(int connectionPoolSize) {
         // Java 11+ HttpClient 默认支持连接池
-        // 可以通过系统属性调整：jdk.httpclient.maxConnections
+        // 设置系统属性配置连接池大小
+        System.setProperty("jdk.httpclient.maxConnections", String.valueOf(connectionPoolSize));
+        
+        long timeout = remoteConfig != null ? remoteConfig.getTimeout() : 30000L;
         return HttpClient.newBuilder()
-            .connectTimeout(Duration.ofMillis(timeoutMs))
+            .connectTimeout(Duration.ofMillis(timeout))
             .build();
     }
     
@@ -134,10 +130,13 @@ public class RemoteExecutorProxy implements NodeExecutor {
      */
     public void initFromAnnotation(RemoteExecutor annotation) {
         this.remoteUrl = annotation.url();
-        this.timeoutMs = annotation.timeout();
-        this.maxRetries = annotation.retries();
+        if (remoteConfig == null) {
+            this.remoteConfig = new DagExecutorProperties.RemoteProperties();
+        }
+        remoteConfig.setTimeout(annotation.timeout());
+        remoteConfig.setMaxRetries(annotation.retries());
         if (annotation.authToken() != null && !annotation.authToken().isEmpty()) {
-            this.apiKey = annotation.authToken();
+            remoteConfig.setApiKey(annotation.authToken());
         }
     }
     
@@ -170,6 +169,8 @@ public class RemoteExecutorProxy implements NodeExecutor {
         
         LocalDateTime startTime = LocalDateTime.now();
         int attempt = 0;
+        int maxRetries = remoteConfig != null ? remoteConfig.getMaxRetries() : 3;
+        long timeout = remoteConfig != null ? remoteConfig.getTimeout() : 30000L;
         Exception lastException = null;
         
         while (attempt <= maxRetries) {
@@ -196,7 +197,7 @@ public class RemoteExecutorProxy implements NodeExecutor {
                 if (attempt > maxRetries) {
                     return NodeExecutionResult.failed(
                         context.getNodeId(),
-                        "Remote call timeout after " + timeoutMs + "ms",
+                        "Remote call timeout after " + timeout + "ms",
                         getStackTrace(e),
                         startTime,
                         LocalDateTime.now()
@@ -273,13 +274,21 @@ public class RemoteExecutorProxy implements NodeExecutor {
         requestData.put("nodeType", context.getNodeType());
         requestData.put("inputs", context.getInputs());
         
-        // 构建 JSON 请求体
-        String jsonBody = objectMapperWriteValueAsString(requestData);
+        // 构建 JSON 请求体（使用 Jackson）
+        String jsonBody;
+        try {
+            jsonBody = objectMapper.writeValueAsString(requestData);
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to serialize request data", e);
+        }
         
         // 创建 HTTP 请求
+        long timeout = remoteConfig != null ? remoteConfig.getTimeout() : 30000L;
+        String apiKey = remoteConfig != null ? remoteConfig.getApiKey() : null;
+        
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder()
             .uri(URI.create(remoteUrl))
-            .timeout(Duration.ofMillis(timeoutMs))
+            .timeout(Duration.ofMillis(timeout))
             .header("Content-Type", "application/json")
             .POST(HttpRequest.BodyPublishers.ofString(jsonBody));
         
@@ -303,7 +312,13 @@ public class RemoteExecutorProxy implements NodeExecutor {
             
             if (statusCode >= 200 && statusCode < 300) {
                 // 成功响应
-                Map<String, Object> outputs = parseResponse(responseBody);
+                Map<String, Object> outputs;
+                try {
+                    outputs = objectMapper.readValue(responseBody, Map.class);
+                } catch (Exception e) {
+                    outputs = new HashMap<>();
+                    outputs.put("rawResponse", responseBody);
+                }
                 outputs.put("httpStatus", statusCode);
                 outputs.put("remoteUrl", remoteUrl);
                 outputs.put("executedAt", LocalDateTime.now().toString());
@@ -339,62 +354,7 @@ public class RemoteExecutorProxy implements NodeExecutor {
         }
     }
     
-    /**
-     * 简单的 JSON 序列化（避免额外依赖）
-     */
-    private String objectMapperWriteValueAsString(Map<String, Object> map) {
-        StringBuilder sb = new StringBuilder("{");
-        boolean first = true;
-        for (Map.Entry<String, Object> entry : map.entrySet()) {
-            if (!first) sb.append(",");
-            first = false;
-            sb.append("\"").append(escapeJson(entry.getKey())).append("\":");
-            sb.append(escapeJsonValue(entry.getValue()));
-        }
-        sb.append("}");
-        return sb.toString();
-    }
-    
-    /**
-     * 简单的 JSON 值序列化
-     */
-    private String escapeJsonValue(Object value) {
-        if (value == null) {
-            return "null";
-        } else if (value instanceof String) {
-            return "\"" + escapeJson(value.toString()) + "\"";
-        } else if (value instanceof Number || value instanceof Boolean) {
-            return value.toString();
-        } else if (value instanceof Map) {
-            @SuppressWarnings("unchecked")
-            Map<String, Object> map = (Map<String, Object>) value;
-            return objectMapperWriteValueAsString(map);
-        } else {
-            return "\"" + escapeJson(value.toString()) + "\"";
-        }
-    }
-    
-    /**
-     * 转义 JSON 字符串
-     */
-    private String escapeJson(String str) {
-        if (str == null) return "";
-        return str.replace("\\", "\\\\")
-                  .replace("\"", "\\\"")
-                  .replace("\n", "\\n")
-                  .replace("\r", "\\r")
-                  .replace("\t", "\\t");
-    }
-    
-    /**
-     * 解析响应 JSON
-     */
-    private Map<String, Object> parseResponse(String json) {
-        // 简单的 JSON 解析（实际项目可使用 Jackson 或 Gson）
-        Map<String, Object> result = new HashMap<>();
-        result.put("rawResponse", json);
-        return result;
-    }
+
     
     @Override
     public boolean isAvailable() {
@@ -416,45 +376,45 @@ public class RemoteExecutorProxy implements NodeExecutor {
     }
     
     /**
-     * 设置超时时间
+     * 设置超时时间（代理到配置类）
      */
     public void setTimeoutMs(long timeoutMs) {
-        this.timeoutMs = timeoutMs;
+        remoteConfig.setTimeout(timeoutMs);
     }
     
     /**
      * 获取超时时间
      */
     public long getTimeoutMs() {
-        return timeoutMs;
+        return remoteConfig.getTimeout();
     }
     
     /**
-     * 设置重试次数
+     * 设置重试次数（代理到配置类）
      */
     public void setMaxRetries(int maxRetries) {
-        this.maxRetries = maxRetries;
+        remoteConfig.setMaxRetries(maxRetries);
     }
     
     /**
      * 获取重试次数
      */
     public int getMaxRetries() {
-        return maxRetries;
+        return remoteConfig.getMaxRetries();
     }
     
     /**
-     * 设置 API Key
+     * 设置 API Key（代理到配置类）
      */
     public void setApiKey(String apiKey) {
-        this.apiKey = apiKey;
+        remoteConfig.setApiKey(apiKey);
     }
     
     /**
      * 获取 API Key
      */
     public String getApiKey() {
-        return apiKey;
+        return remoteConfig.getApiKey();
     }
     
     /**

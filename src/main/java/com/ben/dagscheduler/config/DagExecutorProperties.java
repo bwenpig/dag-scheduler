@@ -63,6 +63,11 @@ public class DagExecutorProperties {
     public static class RemoteProperties {
         
         /**
+         * 远程服务 URL
+         */
+        private String url;
+        
+        /**
          * 超时时间（毫秒）
          */
         private long timeout = 30000;
@@ -81,6 +86,14 @@ public class DagExecutorProperties {
          * 连接池大小
          */
         private int connectionPoolSize = 10;
+        
+        public String getUrl() {
+            return url;
+        }
+        
+        public void setUrl(String url) {
+            this.url = url;
+        }
         
         public long getTimeout() {
             return timeout;
