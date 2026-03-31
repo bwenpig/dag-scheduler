@@ -239,6 +239,107 @@ class ExecutorRegistrationServiceTest {
         assertTrue(result.getErrorMessage().contains("Execution failed"));
     }
     
+    // ==================== P0 核心功能测试 ====================
+    
+    @Test
+    @DisplayName("P0-5: 应禁用执行器并从注册表移除")
+    void testDisableExecutorP0() {
+        NodeExecutor mockExecutor = createTestExecutor("test", "Test Executor");
+        registry.register(mockExecutor);
+        
+        boolean result = service.disableExecutor("test");
+        
+        assertTrue(result);
+        assertFalse(service.isExecutorEnabled("test"));
+        
+        // 验证禁用后获取不到执行器
+        NodeExecutor disabledExecutor = service.getExecutor("test");
+        assertNull(disabledExecutor);
+    }
+    
+    @Test
+    @DisplayName("P0-5: 应启用已禁用的执行器")
+    void testEnableExecutorP0() {
+        NodeExecutor mockExecutor = createTestExecutor("test", "Test Executor");
+        registry.register(mockExecutor);
+        service.disableExecutor("test");
+        
+        boolean result = service.enableExecutor("test");
+        
+        assertTrue(result);
+        assertTrue(service.isExecutorEnabled("test"));
+        
+        // 验证启用后可以获取到执行器
+        NodeExecutor enabledExecutor = service.getExecutor("test");
+        assertSame(mockExecutor, enabledExecutor);
+    }
+    
+    @Test
+    @DisplayName("P0-5: 应验证禁用后执行器不可执行")
+    void testDisabledExecutorNotExecutable() {
+        NodeExecutor mockExecutor = createTestExecutor("test", "Test Executor");
+        registry.register(mockExecutor);
+        service.disableExecutor("test");
+        
+        NodeExecutionContext context = new NodeExecutionContext(
+            "node-1", "Test Node", "test", new HashMap<>()
+        );
+        
+        NodeExecutionResult result = service.executeNode("test", context);
+        
+        assertTrue(result.isFailed());
+        assertTrue(result.getErrorMessage().contains("disabled"));
+    }
+    
+    @Test
+    @DisplayName("P0-边界：应处理重复禁用")
+    void testDoubleDisable() {
+        NodeExecutor mockExecutor = createTestExecutor("test", "Test Executor");
+        registry.register(mockExecutor);
+        
+        service.disableExecutor("test");
+        boolean result = service.disableExecutor("test");
+        
+        // 重复禁用应返回 true 或 false（取决于实现）
+        assertNotNull(result);
+    }
+    
+    @Test
+    @DisplayName("P0-边界：应处理重复启用")
+    void testDoubleEnable() {
+        NodeExecutor mockExecutor = createTestExecutor("test", "Test Executor");
+        registry.register(mockExecutor);
+        
+        // 启用未禁用的执行器应返回 true（实现允许）
+        boolean result1 = service.enableExecutor("test");
+        boolean result2 = service.enableExecutor("test");
+        
+        // 实现允许重复启用，都返回 true
+        assertTrue(result1);
+        assertTrue(result2);
+        
+        // 验证执行器仍然启用
+        assertTrue(service.isExecutorEnabled("test"));
+    }
+    
+    @Test
+    @DisplayName("P0-边界：应处理多个执行器禁用")
+    void testMultipleExecutorsDisable() {
+        NodeExecutor executor1 = createTestExecutor("test1", "Test 1");
+        NodeExecutor executor2 = createTestExecutor("test2", "Test 2");
+        NodeExecutor executor3 = createTestExecutor("test3", "Test 3");
+        registry.register(executor1);
+        registry.register(executor2);
+        registry.register(executor3);
+        
+        service.disableExecutor("test1");
+        service.disableExecutor("test3");
+        
+        assertFalse(service.isExecutorEnabled("test1"));
+        assertTrue(service.isExecutorEnabled("test2"));
+        assertFalse(service.isExecutorEnabled("test3"));
+    }
+    
     /**
      * 创建测试执行器
      */

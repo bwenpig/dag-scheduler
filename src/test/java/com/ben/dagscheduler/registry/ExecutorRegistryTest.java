@@ -214,4 +214,82 @@ class ExecutorRegistryTest {
             }
         };
     }
+    
+    // ==================== 补充测试 ====================
+    
+    @Test
+    @DisplayName("应处理 null 执行器")
+    void testRegisterNullExecutor() {
+        ExecutorRegistry registry = new ExecutorRegistry();
+        
+        // 应抛 NullPointerException
+        assertThrows(NullPointerException.class, () -> {
+            registry.register((NodeExecutor) null);
+        });
+    }
+    
+    @Test
+    @DisplayName("应处理执行器销毁异常")
+    void testDestroyExecutorWithException() {
+        ExecutorRegistry registry = new ExecutorRegistry();
+        
+        NodeExecutor executorWithDestroyException = new NodeExecutor() {
+            @Override
+            public String getType() {
+                return "bad-destroy";
+            }
+            
+            @Override
+            public String getName() {
+                return "Bad Destroy Executor";
+            }
+            
+            @Override
+            public String getDescription() {
+                return "Throws on destroy";
+            }
+            
+            @Override
+            public void destroy() throws Exception {
+                throw new RuntimeException("Destroy failed");
+            }
+            
+            @Override
+            public NodeExecutionResult execute(NodeExecutionContext context) {
+                return NodeExecutionResult.success(
+                    context.getNodeId(),
+                    new HashMap<>(),
+                    java.time.LocalDateTime.now(),
+                    java.time.LocalDateTime.now()
+                );
+            }
+        };
+        
+        registry.register(executorWithDestroyException);
+        assertDoesNotThrow(() -> registry.unregister("bad-destroy"));
+    }
+    
+    @Test
+    @DisplayName("应返回 null 当获取不存在的执行器")
+    void testGetNonExistentExecutor() {
+        ExecutorRegistry registry = new ExecutorRegistry();
+        
+        NodeExecutor executor = registry.getExecutor("non-existent");
+        
+        assertNull(executor);
+    }
+    
+    @Test
+    @DisplayName("应生成 ExecutorInfo 字符串")
+    void testExecutorInfoToString() {
+        ExecutorRegistry.ExecutorInfo info = new ExecutorRegistry.ExecutorInfo(
+            "test-type", "Test Name", "Test Desc", "TestClass", true
+        );
+        
+        String str = info.toString();
+        
+        assertNotNull(str);
+        assertTrue(str.contains("test-type"));
+        assertTrue(str.contains("Test Name"));
+    }
 }
